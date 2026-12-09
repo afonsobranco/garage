@@ -348,4 +348,19 @@ t('example data is valid', () => {
   for (const c of s.cars) { const rs = C.readings(s, c.id); for (let i = 1; i < rs.length; i++) assert.ok(rs[i].odo >= rs[i - 1].odo, 'monotonic odometer'); }
 });
 
+/* Drive sync shares the manual backup's format and validator */
+t('backupObject: no time-dependent fields; round-trips through normalizeState / readBackup unchanged', () => {
+  const s = C.exampleState(TODAY);
+  const o = C.backupObject(s);
+  assert.ok(!('exported' in o));
+  const { state, errors } = C.normalizeState(JSON.parse(JSON.stringify(o)));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(state, s);
+  assert.deepEqual(C.backupObject(state), o, 'export → import → export is identical');
+  const res = C.readBackup(C.makeBackup(s, new Date('2026-12-09T10:00:00Z')));
+  assert.ok(res.ok); assert.deepEqual(res.state, s);
+  const file = JSON.parse(C.makeBackup(s, new Date('2026-12-09T10:00:00Z'))); delete file.exported;
+  assert.deepEqual(file, JSON.parse(JSON.stringify(o)), 'manual backup file = Drive copy + export time');
+});
+
 console.log(`${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

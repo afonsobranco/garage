@@ -560,8 +560,13 @@ export function toICS(state, today, now = new Date()) {
 
 /* ---------- Backup ---------- */
 
+/* The backup as a plain object with nothing time-dependent in it: the manual backup file and the Drive copy share this one format. */
+export function backupObject(state) {
+  return { app: APP_ID, version: DATA_VERSION, cars: state.cars, fills: state.fills, costs: state.costs, maint: state.maint, settings: state.settings };
+}
 export function makeBackup(state, now = new Date()) {
-  return JSON.stringify({ app: APP_ID, version: DATA_VERSION, exported: now.toISOString(), cars: state.cars, fills: state.fills, costs: state.costs, maint: state.maint, settings: state.settings }, null, 2);
+  const { app, version, ...rest } = backupObject(state);
+  return JSON.stringify({ app, version, exported: now.toISOString(), ...rest }, null, 2);
 }
 /* Parses a backup file's text. Returns { ok, state, errors, counts } or { ok: false, error }. */
 export function readBackup(text) {

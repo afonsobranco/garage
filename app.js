@@ -31,9 +31,14 @@ function load() {
   }
   try { ui = { ...ui, ...JSON.parse(lsGet(UI_KEY) || '{}') }; } catch (e) {}
 }
-function save() {
-  const ok = lsSet(KEY, JSON.stringify({ app: C.APP_ID, version: C.DATA_VERSION, cars: state.cars, fills: state.fills, costs: state.costs, maint: state.maint, settings: state.settings }));
+function persist() {
+  const ok = lsSet(KEY, JSON.stringify(C.backupObject(state)));
   $('#storage-banner').hidden = ok;
+}
+/* Every normal save also tells Tuna Sync (Google Drive) that something changed. Pulls from Drive use persist(), so they never echo back. */
+function save() {
+  persist();
+  try { window.TunaSync?.changed('garage'); } catch (e) {}
 }
 function saveUI() { lsSet(UI_KEY, JSON.stringify({ year: ui.year })); }
 function snapshot() { return JSON.parse(JSON.stringify(state)); }
@@ -921,6 +926,33 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && C.
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (TABS.includes(h) && h !== tab) setTab(h); });
 window.addEventListener('storage', e => { if (e.key === KEY) { load(); renderAll(); } });
 
+/* ---------- Drive sync (Tuna Sync) ---------- */
+function registerSync() {
+  const ts = window.TunaSync;
+  if (!ts || !ts.register) return; // the shared script is missing (offline first visit, blocked): the app works as before
+  const replaceState = (next) => {
+    state = next;
+    persist();
+    // The data under the screen was replaced: drop the old undo and any dialog that was editing the old copy.
+    hideToast();
+    for (const id of ['car-dlg', 'fill-dlg', 'cost-dlg', 'maint-dlg', 'import-dlg', 'confirm-dlg']) { const d = $('#' + id); if (d.open) d.close(); }
+    pendingImport = null;
+    renderAll();
+  };
+  ts.register({
+    app: 'garage', title: 'Garage', schemaVersion: C.DATA_VERSION,
+    // Same shape as the manual backup file (minus its export date), and the same normalizer on the way back.
+    exportData: () => JSON.parse(JSON.stringify(C.backupObject(state))),
+    importData: (d) => replaceState(d ? C.normalizeState(d).state : C.emptyState()),
+    clearData: () => replaceState(C.emptyState()),
+    isEmpty: (d) => !d || !Array.isArray(d.cars) || d.cars.length === 0,
+    summarize: (d) => {
+      const n = k => (Array.isArray(d[k]) ? d[k].length : 0);
+      return `${plural(n('cars'), 'car')} · ${plural(n('fills'), 'fill-up')} · ${plural(n('costs'), 'cost')}`;
+    },
+  });
+}
+
 /* ---------- Start ---------- */
 load();
 const hash = location.hash.slice(1);
@@ -928,6 +960,8 @@ tab = TABS.includes(hash) ? hash : 'home';
 renderAll();
 if (hash === 'fill' && state.cars.length) openFill(null);
 if (hash === 'cost' && state.cars.length) { setTab('costs'); openCost(null); }
+
+registerSync();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
