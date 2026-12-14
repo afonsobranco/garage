@@ -143,6 +143,24 @@ t('odometer going backwards is rejected', () => {
   const f = s.fills[1];
   assert.equal(C.checkOdometer(s, 'car1', f.date, 20900, f.id), null); // editing itself
 });
+t('a reading lower than the odometer typed on the car is rejected, naming that reading', () => {
+  const s = st(); // car reading: 10 000 km on 2026-01-01, no fill-ups yet
+  s.cars[0].odometer = 100000; s.cars[0].odoDate = '2026-12-01';
+  const r = C.checkOdometer(s, 'car1', '2026-12-04', 5000);
+  assert.equal(r?.level, 'error');
+  assert.match(r.msg, /100\s000\skm/);
+  assert.equal(r.other.src, 'car');
+  assert.equal(C.checkOdometer(s, 'car1', '2026-12-04', 100400), null);
+  assert.equal(C.checkOdometer(s, 'car1', '2026-06-01', 90000), null); // older entry, earlier than the car reading
+  assert.equal(C.checkOdometer(s, 'car1', '2026-06-01', 120000)?.level, 'error'); // older but higher than a later reading
+});
+t('editing the only fill-up is checked against the car reading, not itself', () => {
+  const s = st();
+  s.cars[0].odometer = 10000; s.cars[0].odoDate = '2026-12-04';
+  const f = fill(s, { date: '2026-12-04', odo: 10500, qty: 40, total: 70 });
+  assert.equal(C.checkOdometer(s, 'car1', f.date, 10600, f.id), null);
+  assert.equal(C.checkOdometer(s, 'car1', f.date, 9000, f.id)?.level, 'error');
+});
 t('a stale odometer typed on the car does not break distances', () => {
   const s = st();
   s.cars[0].odometer = 10000; s.cars[0].odoDate = '2026-12-04'; // typed today, then older history was entered

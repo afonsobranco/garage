@@ -260,17 +260,20 @@ export function latestOdo(state, carId) {
   const car = state.cars.find(c => c.id === carId);
   return Math.max(car ? car.odometer || 0 : 0, ...readings(state, carId).map(r => r.odo));
 }
-/* Checks a new reading against the car's fill-ups and costs (ignoring the record being edited).
-   Returns null when fine, or { level: 'error', msg, other } when the odometer would go backwards. */
+/* Checks a new reading against the car's other readings (fill-ups, costs and the reading typed on the car),
+   ignoring the record being edited. Compares by date order, so correcting an earlier entry works.
+   Returns null when fine, or { level: 'error' | 'warn', msg, other } naming the reading it clashes with. */
 export function checkOdometer(state, carId, date, odo, ignoreId) {
-  const rs = readings(state, carId).filter(r => r.id !== ignoreId && r.src !== 'car');
+  const rest = ignoreId ? { ...state, fills: state.fills.filter(f => f.id !== ignoreId), costs: state.costs.filter(c => c.id !== ignoreId) } : state;
+  const rs = readings(rest, carId);
   let before = null, after = null;
   for (const r of rs) {
     if (cmpDate(r.date, date) <= 0) { if (!before || r.odo > before.odo) before = r; }
     else if (!after || r.odo < after.odo) after = r;
   }
-  if (before && odo < before.odo) return { level: 'error', msg: `Lower than the ${km(before.odo)} logged on ${fmtDate(before.date)}. The odometer can't go backwards.`, other: before };
-  if (after && odo > after.odo) return { level: 'error', msg: `Higher than the ${km(after.odo)} logged later, on ${fmtDate(after.date)}. Check the date or the reading.`, other: after };
+  const where = r => (r.src === 'car' ? `entered on the car on ${fmtDate(r.date)}` : `logged on ${fmtDate(r.date)}`);
+  if (before && odo < before.odo) return { level: 'error', msg: `Lower than the ${km(before.odo)} ${where(before)}. The odometer can't go backwards.`, other: before };
+  if (after && odo > after.odo) return { level: 'error', msg: `Higher than the ${km(after.odo)} ${where(after)}, which is later. Check the date or the reading.`, other: after };
   if (before && odo - before.odo > 3000 && daysBetween(before.date, date) <= 7) return { level: 'warn', msg: `That's ${km(odo - before.odo)} in ${plural(Math.max(1, daysBetween(before.date, date)), 'day')}. Is the reading right?`, other: before };
   return null;
 }

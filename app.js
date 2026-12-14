@@ -68,8 +68,11 @@ function dateBox(iso) { const { m, d } = C.parseISO(iso); return `<span class="d
 /* ---------- Tabs ---------- */
 const TABS = ['home', 'fuel', 'costs', 'service', 'settings'];
 let tab = 'home';
+let shownTab = null;
 function setTab(name, { scroll = true } = {}) {
   tab = TABS.includes(name) ? name : 'home';
+  if (shownTab && shownTab !== tab) hideToast(); // a toast belongs to the view it appeared on
+  shownTab = tab;
   const onboarding = !state.cars.length && tab !== 'settings';
   for (const t of TABS) $(`#view-${t}`).hidden = onboarding || t !== tab;
   $('#view-onboard').hidden = !onboarding;
@@ -157,8 +160,7 @@ function renderHome() {
   const meta = plateHTML(c.plate) + `<span>${esc([C.FUELS[c.fuel].label, ageText(c)].filter(Boolean).join(' · '))}</span>`;
   $('#hero').innerHTML = `<div class="hero">
     <div class="avatar">${icon('car')}</div>
-    <div class="hero-main"><h2>${esc(c.name)}</h2><div class="meta">${meta}</div></div>
-    <div class="hero-odo"><b>${C.km(odo)}</b><span>odometer</span></div>
+    <div class="hero-main"><h2>${esc(c.name)}</h2><div class="meta">${meta}</div><div class="hero-odo"><b>${C.km(odo)}</b> <span>odometer</span></div></div>
     <button type="button" class="icon-btn sm plain" data-action="edit-car" aria-label="Edit ${esc(c.name)}">${icon('edit')}</button>
   </div>`;
 
@@ -201,7 +203,7 @@ function renderUpcoming() {
   const many = state.cars.length > 1;
   const list = $('#upcoming');
   if (!upCache.length) {
-    list.innerHTML = `<li class="mini-empty">Nothing due. Add the first registration date and insurance renewal to see IPO, IUC and insurance here.<br><button type="button" class="btn small" data-action="edit-car">${icon('edit')}Edit car details</button></li>`;
+    list.innerHTML = `<li class="mini-empty">Nothing due. Add the first registration date and insurance renewal to see IPO, IUC and insurance here.<br><button type="button" class="btn small" data-action="edit-car" data-focus="reg">${icon('edit')}Edit car details</button></li>`;
     return;
   }
   const shown = ui.showAllUp ? upCache : upCache.slice(0, 6);
@@ -213,7 +215,7 @@ function openUpcoming(uid) {
   if (!it) return;
   if (it.kind === 'maint') { setActiveCar(it.carIds[0]); openMaint(state.maint.find(m => m.id === it.maintId)); return; }
   if (it.kind === 'iuc' && it.carIds.length > 1) { setTab('service'); return; }
-  setActiveCar(it.carIds[0]); openCar(carById(it.carIds[0]));
+  setActiveCar(it.carIds[0]); openCar(carById(it.carIds[0]), { insurance: 'ins', ipo: 'ipo', iuc: 'iuc' }[it.kind] || 'reg');
 }
 
 /* ---------- Fill-ups ---------- */
@@ -420,16 +422,17 @@ function toast(text, undo) {
   btn.onclick = undo ? () => { undo(); hideToast(); toast('Restored.'); } : null;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, undo ? 8000 : 3200);
+  toastTimer = setTimeout(hideToast, undo ? 5000 : 4000);
 }
-function hideToast() { $('#toast').hidden = true; }
+function hideToast() { clearTimeout(toastTimer); $('#toast').hidden = true; }
 function confirmDlg({ title = 'Are you sure?', text, ok = 'OK', danger = false, cancel = 'Cancel' }) {
   const d = $('#confirm-dlg');
   $('#cf-title').textContent = title;
   $('#cf-text').textContent = text;
   const yes = $('#cf-yes'), no = $('#cf-no');
   yes.textContent = ok;
-  yes.style.cssText = danger ? 'background:var(--danger);border-color:var(--danger);color:#fff' : '';
+  yes.classList.toggle('destructive', danger);
+  yes.classList.toggle('primary', !danger);
   no.hidden = cancel === null;
   no.textContent = cancel || '';
   return new Promise(resolve => {
@@ -442,16 +445,32 @@ function confirmDlg({ title = 'Are you sure?', text, ok = 'OK', danger = false, 
     (danger ? no : yes).focus();
   });
 }
-function setErr(id, msg, field) {
-  const el = $(id);
-  el.textContent = msg || ''; el.hidden = !msg;
-  if (field) { if (msg) field.setAttribute('aria-invalid', 'true'); else field.removeAttribute('aria-invalid'); }
+/* Inline errors: the message element is always in the page (its height is reserved), and the field(s) it belongs to get aria-invalid. */
+function setErr(id, msg, fields) {
+  $(id).textContent = msg || '';
+  for (const f of [].concat(fields || [])) { if (!f) continue; if (msg) f.setAttribute('aria-invalid', 'true'); else f.removeAttribute('aria-invalid'); }
 }
-function openDlg(d, focusEl) { d.showModal(); d.querySelector('.dlg-body')?.scrollTo(0, 0); if (focusEl && matchMedia('(min-width: 900px)').matches) focusEl.focus(); }
+/* Re-check a field while the user types, but only once it has been flagged, so errors clear as soon as the value is fixed. */
+function live(sel, fn) {
+  const el = $(sel);
+  const run = () => { if (el.getAttribute('aria-invalid') === 'true') fn(); };
+  el.addEventListener('input', run); el.addEventListener('change', run);
+}
+const MAX_KM = 3000000;
+function openDlg(d, focusEl, scrollTo) {
+  d.showModal();
+  const body = d.querySelector('.dlg-body');
+  body?.scrollTo(0, 0);
+  if (scrollTo && body) {
+    const grp = scrollTo.closest('.fgroup') || scrollTo;
+    body.scrollTo(0, Math.max(0, grp.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 12));
+    scrollTo.focus({ preventScroll: true });
+  } else if (focusEl && matchMedia('(min-width: 900px)').matches) focusEl.focus();
+}
 
 /* ---------- Car dialog ---------- */
 let editingCar = null;
-function openCar(c) {
+function openCar(c, focus) {
   editingCar = c || null;
   $('#car-title').textContent = c ? 'Edit car' : 'Add a car';
   $('#car-name').value = c?.name || '';
@@ -465,32 +484,50 @@ function openCar(c) {
   $('#car-iuc').value = c?.iucAmount != null ? C.inputNum(c.iucAmount, 2) : '';
   $('#car-iuc-exempt').checked = c ? c.iucExempt : false;
   $('#car-delete').hidden = !c;
-  ['#car-name-err', '#car-reg-err', '#car-odo-err'].forEach(id => setErr(id, ''));
-  $$('#car-form .field').forEach(f => f.removeAttribute('aria-invalid'));
+  ['name', 'reg', 'odo', 'ipo', 'iuc'].forEach(k => setErr(`#car-${k}-err`, '', $(`#car-${k}`)));
   $('#car-reg').max = today; $('#car-ipo').max = today;
-  openDlg($('#car-dlg'), $('#car-name'));
+  // "Edit dates" and the deadline rows jump straight to the date they are about.
+  openDlg($('#car-dlg'), $('#car-name'), focus ? $('#car-' + focus) : null);
+}
+function vCarName() { const ok = !!$('#car-name').value.trim(); setErr('#car-name-err', ok ? '' : 'Give the car a name.', $('#car-name')); return ok; }
+function vCarReg() {
+  const v = $('#car-reg').value;
+  const msg = v && (!C.isValidISO(v) || C.cmpDate(v, today) > 0) ? 'The first registration date can’t be in the future.' : '';
+  setErr('#car-reg-err', msg, $('#car-reg')); return !msg;
+}
+function vCarOdo() {
+  const raw = $('#car-odo').value.trim();
+  const odo = raw ? C.parseKm(raw) : 0;
+  let msg = '';
+  if (!Number.isFinite(odo) || odo < 0) msg = 'Enter the odometer in km, e.g. 45 300.';
+  else if (odo > MAX_KM) msg = `That is more than ${C.km(MAX_KM)}. Check the reading.`;
+  else if (editingCar) {
+    const last = C.readings(state, editingCar.id).filter(r => r.src !== 'car').sort((a, b) => b.odo - a.odo)[0];
+    if (last && odo < last.odo) msg = `Lower than the ${C.km(last.odo)} logged on ${C.fmtDate(last.date)}. The odometer can't go backwards.`;
+  }
+  setErr('#car-odo-err', msg, $('#car-odo')); return !msg;
+}
+function vCarIpo() {
+  const v = $('#car-ipo').value;
+  const msg = v && (!C.isValidISO(v) || C.cmpDate(v, today) > 0) ? 'The last IPO can’t be in the future.' : '';
+  setErr('#car-ipo-err', msg, $('#car-ipo')); return !msg;
+}
+function vCarIuc() {
+  const raw = $('#car-iuc').value.trim();
+  const v = raw ? C.parseNum(raw) : null;
+  const msg = raw && !(v >= 0 && v <= 100000) ? 'Enter the yearly IUC in euros, e.g. 148,32.' : '';
+  setErr('#car-iuc-err', msg, $('#car-iuc')); return !msg;
 }
 function saveCar(e) {
   e.preventDefault();
+  const checks = [vCarName(), vCarReg(), vCarOdo(), vCarIpo(), vCarIuc()]; // run all, so every error shows at once
+  if (checks.includes(false)) { $('#car-form [aria-invalid="true"]')?.focus(); return; }
   const name = $('#car-name').value.trim();
   const reg = $('#car-reg').value;
   const odoRaw = $('#car-odo').value.trim();
   const odo = odoRaw ? C.parseKm(odoRaw) : 0;
-  let bad = false;
-  setErr('#car-name-err', name ? '' : 'Give the car a name.', $('#car-name')); if (!name) bad = true;
-  const regErr = reg && (!C.isValidISO(reg) || C.cmpDate(reg, today) > 0) ? 'The first registration date can’t be in the future.' : '';
-  setErr('#car-reg-err', regErr, $('#car-reg')); if (regErr) bad = true;
-  let odoErr = '';
-  if (!Number.isFinite(odo) || odo < 0) odoErr = 'Enter the odometer in km, e.g. 45 300.';
-  else if (editingCar) {
-    const maxLogged = Math.max(0, ...C.readings(state, editingCar.id).filter(r => r.src !== 'car').map(r => r.odo));
-    if (odo < maxLogged) odoErr = `You've already logged ${C.km(maxLogged)}. The odometer can't go backwards.`;
-  }
-  setErr('#car-odo-err', odoErr, $('#car-odo')); if (odoErr) bad = true;
   const iucRaw = $('#car-iuc').value.trim();
   const iuc = iucRaw ? C.parseNum(iucRaw) : null;
-  if (iucRaw && !(iuc >= 0)) { $('#car-iuc').setAttribute('aria-invalid', 'true'); bad = true; } else $('#car-iuc').removeAttribute('aria-invalid');
-  if (bad) { $('#car-form [aria-invalid="true"]')?.focus(); return; }
   const base = editingCar || { id: C.newId(), created: Date.now() };
   const odoChanged = !editingCar || odo !== C.latestOdo(state, editingCar.id);
   const r = C.normalizeCar({ ...base, name, plate: $('#car-plate').value, fuel: $('#car-fuel').value, regDate: reg, odometer: odo,
@@ -504,7 +541,7 @@ function saveCar(e) {
     state.cars.push(r.item);
     state.maint.push(...C.defaultMaintFor(r.item.id, r.item.fuel));
     state.settings.activeCarId = r.item.id;
-    toast(state.cars.length === 1 ? 'Car added. Log your next fill-up when you fill the tank.' : 'Car added.');
+    toast('Car added.');
     if (tab === 'settings' && state.cars.length === 1) tab = 'home';
   }
   save(); $('#car-dlg').close(); renderAll();
@@ -512,7 +549,7 @@ function saveCar(e) {
 async function deleteCar() {
   const c = editingCar; if (!c) return;
   const n = state.fills.filter(f => f.carId === c.id).length + state.costs.filter(x => x.carId === c.id).length;
-  const ok = await confirmDlg({ title: `Delete ${c.name}?`, text: n ? `This also deletes its ${plural(n, 'entry', 'entries')} and service schedule.` : 'Its service schedule goes too.', ok: 'Delete', danger: true });
+  const ok = await confirmDlg({ title: `Delete ${c.name}?`, text: n ? `This also deletes its ${plural(n, 'entry', 'entries')} and its service schedule. You can undo it right after.` : 'Its service schedule goes too. You can undo it right after.', ok: 'Delete', danger: true });
   if (!ok) return;
   const snap = snapshot();
   state.cars = state.cars.filter(x => x.id !== c.id);
@@ -525,7 +562,7 @@ async function deleteCar() {
 }
 
 /* ---------- Fill-up dialog ---------- */
-let editingFill = null, fillUnit = 'L', priceSrc = 'ppu';
+let editingFill = null, fillUnit = 'L', priceSrc = 'ppu', autoField = null;
 function lastFill(carId, unit) { return C.sortedFills(state.fills, carId, unit).filter(f => !editingFill || f.id !== editingFill.id).pop(); }
 function setFillUnit(u) {
   fillUnit = u;
@@ -557,8 +594,9 @@ function openFill(f) {
   $('#fill-station').value = f?.station || '';
   $('#fill-delete').hidden = !f;
   $('#fill-ppu-hint').textContent = ''; $('#fill-total-hint').textContent = '';
-  ['#fill-qty-err', '#fill-price-err'].forEach(id => setErr(id, ''));
-  $$('#fill-form .field').forEach(x => x.removeAttribute('aria-invalid'));
+  autoField = null;
+  setErr('#fill-date-err', '', $('#fill-date')); setErr('#fill-qty-err', '', $('#fill-qty')); setErr('#fill-price-err', '', [$('#fill-ppu'), $('#fill-total')]);
+  $('#fill-odo').removeAttribute('aria-invalid');
   const odo = C.latestOdo(state, c.id);
   const lf = C.readings(state, c.id).filter(r => r.id !== f?.id).pop();
   $('#fill-odo').placeholder = odo ? String(odo) : '';
@@ -567,49 +605,72 @@ function openFill(f) {
   openDlg($('#fill-dlg'), $('#fill-odo'));
 }
 function recalcPrice(changed) {
-  if (changed === 'ppu' || changed === 'total') priceSrc = changed;
+  if (changed === 'ppu' || changed === 'total') { priceSrc = changed; if (autoField === changed) autoField = null; }
   const qty = C.parseNum($('#fill-qty').value);
   const ppu = C.parseNum($('#fill-ppu').value), total = C.parseNum($('#fill-total').value);
   $('#fill-ppu-hint').textContent = ''; $('#fill-total-hint').textContent = '';
   $('#fill-ppu-hint').className = 'fhint'; $('#fill-total-hint').className = 'fhint';
-  if (!(qty > 0)) return;
-  if (priceSrc === 'ppu' && ppu > 0) { $('#fill-total').value = C.inputNum(C.round(qty * ppu, 2), 2); $('#fill-total-hint').textContent = 'Calculated'; $('#fill-total-hint').className = 'fhint auto'; }
-  else if (priceSrc === 'total' && total > 0) { $('#fill-ppu').value = C.inputNum(C.round(total / qty, 3), 3); $('#fill-ppu-hint').textContent = 'Calculated'; $('#fill-ppu-hint').className = 'fhint auto'; }
+  if (!(qty > 0)) { // don't leave a calculated figure behind once the quantity it came from is gone
+    if (autoField) { $('#fill-' + autoField).value = ''; autoField = null; }
+    return;
+  }
+  if (priceSrc === 'ppu' && ppu > 0) { $('#fill-total').value = C.inputNum(C.round(qty * ppu, 2), 2); autoField = 'total'; $('#fill-total-hint').textContent = 'Calculated'; $('#fill-total-hint').className = 'fhint auto'; }
+  else if (priceSrc === 'total' && total > 0) { $('#fill-ppu').value = C.inputNum(C.round(total / qty, 3), 3); autoField = 'ppu'; $('#fill-ppu-hint').textContent = 'Calculated'; $('#fill-ppu-hint').className = 'fhint auto'; }
 }
 function odoMsg(target, res) {
   const el = $(target);
   if (!res) { el.innerHTML = ''; return; }
   el.innerHTML = `<div class="${res.level === 'error' ? 'ferr' : 'fwarn'}">${esc(res.msg)}</div>`;
 }
-function checkFillOdo() {
-  const c = car(); const field = $('#fill-odo');
+/* Shared by the fill-up and cost dialogs. `required`: an empty field is an error (fill-ups); optional on costs. */
+function checkOdoField(field, msgSel, date, ignoreId, required) {
   const raw = field.value.trim();
-  if (!raw) { odoMsg('#fill-odo-msg', null); field.removeAttribute('aria-invalid'); return null; }
-  const odo = C.parseKm(raw), date = $('#fill-date').value;
-  if (!Number.isFinite(odo) || odo < 0) { odoMsg('#fill-odo-msg', { level: 'error', msg: 'Enter the odometer in km, e.g. 45 300.' }); field.setAttribute('aria-invalid', 'true'); return { level: 'error' }; }
-  if (!C.isValidISO(date)) return null;
-  const res = C.checkOdometer(state, c.id, date, odo, editingFill?.id);
-  odoMsg('#fill-odo-msg', res);
+  let res = null;
+  if (!raw) res = required ? { level: 'error', msg: 'Enter the odometer reading.' } : null;
+  else {
+    const odo = C.parseKm(raw);
+    if (!Number.isFinite(odo) || odo < 0) res = { level: 'error', msg: 'Enter the odometer in km, e.g. 45 300.' };
+    else if (odo > MAX_KM) res = { level: 'error', msg: `That is more than ${C.km(MAX_KM)}. Check the reading.` };
+    else if (C.isValidISO(date)) res = C.checkOdometer(state, car().id, date, odo, ignoreId);
+  }
+  odoMsg(msgSel, res);
   if (res?.level === 'error') field.setAttribute('aria-invalid', 'true'); else field.removeAttribute('aria-invalid');
   return res;
+}
+function checkFillOdo(required = false) { return checkOdoField($('#fill-odo'), '#fill-odo-msg', $('#fill-date').value, editingFill?.id, required === true); }
+function vFillDate() {
+  const v = $('#fill-date').value;
+  const msg = !C.isValidISO(v) ? 'Pick a date.' : C.cmpDate(v, C.addDays(today, 1)) > 0 ? 'Not in the future.' : '';
+  setErr('#fill-date-err', msg, $('#fill-date')); return !msg;
+}
+function vFillQty() {
+  const raw = $('#fill-qty').value.trim(), q = C.parseNum(raw);
+  const word = fillUnit === 'kWh' ? 'kWh' : 'litres';
+  const msg = !(q > 0) ? `Enter how many ${word}, more than 0.` : q > 1000 ? `That is a lot of ${word}. Check the amount.` : '';
+  setErr('#fill-qty-err', msg, $('#fill-qty')); return !msg;
+}
+function vFillPrice() {
+  const pr = $('#fill-ppu').value.trim(), tr = $('#fill-total').value.trim();
+  const ppu = C.parseNum(pr), total = C.parseNum(tr);
+  let msg = '';
+  if (pr && !(ppu > 0)) msg = 'The price per unit must be more than 0.';
+  else if (tr && !(total > 0)) msg = 'The total paid must be more than 0.';
+  else if (!(ppu > 0) && !(total > 0)) msg = 'Enter the price per unit or the total paid.';
+  else if (ppu > 20) msg = 'That price per unit looks too high. Check it.';
+  else if (total > 10000) msg = 'That total looks too high. Check it.';
+  setErr('#fill-price-err', msg, [$('#fill-ppu'), $('#fill-total')]); return !msg;
 }
 async function saveFill(e) {
   e.preventDefault();
   const c = car();
+  recalcPrice();
+  const checks = [vFillDate(), checkFillOdo(true)?.level !== 'error', vFillQty(), vFillPrice()];
+  if (checks.includes(false)) { $('#fill-form [aria-invalid="true"]')?.focus(); return; }
   const date = $('#fill-date').value;
   const odo = C.parseKm($('#fill-odo').value);
   const qty = C.parseNum($('#fill-qty').value);
-  recalcPrice();
   const ppu = C.parseNum($('#fill-ppu').value), total = C.parseNum($('#fill-total').value);
-  let bad = false;
-  if (!C.isValidISO(date)) { $('#fill-date').setAttribute('aria-invalid', 'true'); bad = true; } else $('#fill-date').removeAttribute('aria-invalid');
-  if (!Number.isFinite(odo)) { odoMsg('#fill-odo-msg', { level: 'error', msg: 'Enter the odometer reading.' }); $('#fill-odo').setAttribute('aria-invalid', 'true'); bad = true; }
-  setErr('#fill-qty-err', qty > 0 ? '' : `Enter how many ${fillUnit === 'kWh' ? 'kWh' : 'litres'}.`, $('#fill-qty')); if (!(qty > 0)) bad = true;
-  const priceOk = ppu > 0 || total > 0;
-  setErr('#fill-price-err', priceOk ? '' : 'Enter the price per unit or the total paid.'); if (!priceOk) bad = true;
-  const chk = !bad && checkFillOdo();
-  if (chk?.level === 'error') bad = true;
-  if (bad) { $('#fill-form [aria-invalid="true"]')?.focus(); return; }
+  const chk = checkFillOdo();
   if (chk?.level === 'warn' && !(await confirmDlg({ title: 'Check the odometer', text: chk.msg, ok: 'Save anyway' }))) return;
   const r = C.normalizeFill({ id: editingFill?.id, created: editingFill?.created, carId: c.id, date, odo, qty, unit: fillUnit,
     ppu: priceSrc === 'ppu' ? ppu : null, total: priceSrc === 'total' ? total : (ppu > 0 ? null : total),
@@ -618,7 +679,7 @@ async function saveFill(e) {
   if (editingFill) state.fills = state.fills.map(x => (x.id === r.item.id ? r.item : x)); else state.fills.push(r.item);
   save(); $('#fill-dlg').close(); renderAll();
   const p = C.consumption(state.fills, c.id, r.item.unit).per.get(r.item.id);
-  toast(p?.state === 'ok' ? `Saved: ${per100(p.value, r.item.unit)} on this tank.` : r.item.full ? 'Saved.' : 'Saved. It counts towards the next full tank.');
+  toast(p?.state === 'ok' ? `Saved: ${per100(p.value, r.item.unit)} on this tank.` : r.item.full ? 'Saved.' : 'Saved. Counts towards the next full tank.');
 }
 function deleteFill() {
   const f = editingFill; if (!f) return;
@@ -655,32 +716,31 @@ function openCost(x, preset = {}) {
   $('#cost-delete').hidden = !x;
   $('#cost-ipo').checked = !x;
   $('#cost-done').innerHTML = '';
-  setErr('#cost-amount-err', '', $('#cost-amount'));
+  setErr('#cost-amount-err', '', $('#cost-amount')); setErr('#cost-date-err', '', $('#cost-date'));
   odoMsg('#cost-odo-msg', null); $('#cost-odo').removeAttribute('aria-invalid');
   renderDoneList();
   if (preset.done) $$('#cost-done input').forEach(i => { if (i.value === preset.done) i.checked = true; });
   openDlg($('#cost-dlg'), $('#cost-amount'));
 }
-function checkCostOdo() {
-  const raw = $('#cost-odo').value.trim();
-  if (!raw) { odoMsg('#cost-odo-msg', null); $('#cost-odo').removeAttribute('aria-invalid'); return null; }
-  const odo = C.parseKm(raw);
-  const res = !Number.isFinite(odo) ? { level: 'error', msg: 'Enter the odometer in km, e.g. 45 300.' } : C.isValidISO($('#cost-date').value) ? C.checkOdometer(state, car().id, $('#cost-date').value, odo, editingCost?.id) : null;
-  odoMsg('#cost-odo-msg', res);
-  if (res?.level === 'error') $('#cost-odo').setAttribute('aria-invalid', 'true'); else $('#cost-odo').removeAttribute('aria-invalid');
-  return res;
+function checkCostOdo() { return checkOdoField($('#cost-odo'), '#cost-odo-msg', $('#cost-date').value, editingCost?.id, false); }
+function vCostAmount() {
+  const a = C.parseNum($('#cost-amount').value);
+  const msg = !(a > 0) ? 'Enter the amount, more than 0, e.g. 45,90.' : a > 1000000 ? 'That amount looks too high. Check it.' : '';
+  setErr('#cost-amount-err', msg, $('#cost-amount')); return !msg;
+}
+function vCostDate() {
+  const v = $('#cost-date').value;
+  const msg = !C.isValidISO(v) ? 'Pick a date.' : C.cmpDate(v, C.addDays(today, 1)) > 0 ? 'Not in the future.' : '';
+  setErr('#cost-date-err', msg, $('#cost-date')); return !msg;
 }
 async function saveCost(e) {
   e.preventDefault();
   const c = car();
+  const checks = [vCostAmount(), vCostDate(), checkCostOdo()?.level !== 'error'];
+  if (checks.includes(false)) { $('#cost-form [aria-invalid="true"]')?.focus(); return; }
   const amount = C.parseNum($('#cost-amount').value);
   const date = $('#cost-date').value;
-  let bad = false;
-  setErr('#cost-amount-err', amount >= 0 ? '' : 'Enter the amount, e.g. 45,90.', $('#cost-amount')); if (!(amount >= 0)) bad = true;
-  if (!C.isValidISO(date)) { $('#cost-date').setAttribute('aria-invalid', 'true'); bad = true; } else $('#cost-date').removeAttribute('aria-invalid');
   const chk = checkCostOdo();
-  if (chk?.level === 'error') bad = true;
-  if (bad) { $('#cost-form [aria-invalid="true"]')?.focus(); return; }
   if (chk?.level === 'warn' && !(await confirmDlg({ title: 'Check the odometer', text: chk.msg, ok: 'Save anyway' }))) return;
   const cat = $('#cost-cat').value;
   const done = C.SERVICE_CATS.includes(cat) ? $$('#cost-done input:checked').map(i => i.value) : [];
@@ -726,32 +786,49 @@ function openMaint(m) {
   $('#maint-last-km').value = m?.lastKm != null ? String(m.lastKm) : '';
   $('#maint-last-km').placeholder = String(C.latestOdo(state, c.id) || '');
   $('#maint-delete').hidden = !m;
-  setErr('#maint-name-err', '', $('#maint-name')); setErr('#maint-int-err', '');
+  setErr('#maint-name-err', '', $('#maint-name')); setErr('#maint-int-err', '', [$('#maint-km'), $('#maint-months')]); setErr('#maint-last-err', '', [$('#maint-last-date'), $('#maint-last-km')]);
   maintPreview();
   openDlg($('#maint-dlg'), $('#maint-name'));
 }
+/* Reads the interval and last-done fields. Anything typed that isn't usable is reported in `errs`, never quietly dropped. */
 function maintFromForm() {
-  return { km: C.parseKm($('#maint-km').value) || 0, months: Math.round(C.parseNum($('#maint-months').value)) || 0,
-    lastDate: C.isValidISO($('#maint-last-date').value) ? $('#maint-last-date').value : '', lastKm: $('#maint-last-km').value.trim() ? C.parseKm($('#maint-last-km').value) : null };
+  const kmRaw = $('#maint-km').value.trim(), moRaw = $('#maint-months').value.trim();
+  const lkRaw = $('#maint-last-km').value.trim(), ld = $('#maint-last-date').value;
+  const errs = {};
+  const km = kmRaw ? C.parseKm(kmRaw) : 0, mo = moRaw ? C.parseNum(moRaw) : 0;
+  errs.int = [
+    kmRaw && !(km > 0 && km <= 1000000) && 'Enter the km interval as a number up to 1 000 000, e.g. 15 000.',
+    moRaw && !(Number.isInteger(mo) && mo >= 1 && mo <= 240) && 'Enter the months as a whole number from 1 to 240.',
+    !kmRaw && !moRaw && 'Set an interval in km, months or both.',
+  ].filter(Boolean).join(' ');
+  if (!errs.int) delete errs.int;
+  const lk = lkRaw ? C.parseKm(lkRaw) : null;
+  if (lkRaw && !(lk >= 0 && lk <= MAX_KM)) errs.last = 'Enter the km at which it was last done, e.g. 45 300.';
+  else if (ld && (!C.isValidISO(ld) || C.cmpDate(ld, today) > 0)) errs.last = 'The last-done date can’t be in the future.';
+  return { km: km || 0, months: mo || 0, lastDate: C.isValidISO(ld) ? ld : '', lastKm: lk, errs };
 }
 function maintPreview() {
-  const c = car(); const f = maintFromForm();
-  const s = C.maintStatus(f, C.latestOdo(state, c.id), today, C.kmPerDay(state, c.id));
+  const c = car(); const { errs, ...f } = maintFromForm();
   const el = $('#maint-status');
+  if (errs.int && ($('#maint-km').value.trim() || $('#maint-months').value.trim()) || errs.last) { el.textContent = 'Fix the highlighted fields to see when it is next due.'; el.classList.add('dim'); return; }
+  el.classList.remove('dim');
+  const s = C.maintStatus(f, C.latestOdo(state, c.id), today, C.kmPerDay(state, c.id));
   if (s.status === 'unknown') { el.textContent = 'Set when it was last done (date and/or km) to see when it is next due.'; return; }
   const bits = [];
   if (s.dueKm != null) bits.push(`at ${C.km(s.dueKm)}`);
   if (s.dueDate) bits.push(`by ${C.fmtDate(s.dueDate)}`);
   el.textContent = `Next due ${bits.join(' or ')}${s.when ? ` (${C.relDays(s.when, today)})` : ''}.`;
 }
+function vMaintName() { const ok = !!$('#maint-name').value.trim(); setErr('#maint-name-err', ok ? '' : 'Give it a name.', $('#maint-name')); return ok; }
+function vMaintInt() { const { errs } = maintFromForm(); setErr('#maint-int-err', errs.int || '', [$('#maint-km'), $('#maint-months')]); return !errs.int; }
+function vMaintLast() { const { errs } = maintFromForm(); setErr('#maint-last-err', errs.last || '', [$('#maint-last-date'), $('#maint-last-km')]); return !errs.last; }
 function saveMaint(e) {
   e.preventDefault();
   const c = car();
+  const checks = [vMaintName(), vMaintInt(), vMaintLast()];
+  if (checks.includes(false)) { $('#maint-form [aria-invalid="true"]')?.focus(); return; }
+  const { errs, ...f } = maintFromForm();
   const name = $('#maint-name').value.trim();
-  const f = maintFromForm();
-  setErr('#maint-name-err', name ? '' : 'Give it a name.', $('#maint-name'));
-  setErr('#maint-int-err', f.km || f.months ? '' : 'Set an interval in km, months or both.');
-  if (!name || !(f.km || f.months)) return;
   const r = C.normalizeMaint({ ...(editingMaint || {}), carId: c.id, name, ...f }, [c.id]);
   if (!r.item) return toast(r.error);
   if (editingMaint) state.maint = state.maint.map(x => (x.id === r.item.id ? r.item : x)); else state.maint.push(r.item);
@@ -792,16 +869,16 @@ async function shareFile(name, type, text) {
 function exportICS(share = false) {
   if (!state.cars.length) return toast('Add a car first.');
   const n = C.comingUp(state, today, { horizonDays: 365 * 5 }).filter(i => i.date).length;
-  if (!n) return toast('Nothing with a date yet. Add the registration and insurance dates first.');
+  if (!n) return toast('No dates to add yet.');
   const text = C.toICS(state, today);
   if (share) shareFile('garage-reminders.ics', 'text/calendar', text); else download('garage-reminders.ics', 'text/calendar;charset=utf-8', text);
-  if (!share) toast(`Calendar file with ${plural(n, 'date')} downloaded. Open it to add them.`);
+  if (!share) toast(`Calendar file with ${plural(n, 'date')} downloaded.`);
 }
 function exportBackup() {
   state.settings.lastBackup = today; save();
   download(`garage-backup-${today}.json`, 'application/json', C.makeBackup(state));
   renderSettings();
-  toast('Backup exported. Keep the file somewhere safe.');
+  toast('Backup exported.');
 }
 function exportCSV() {
   if (!state.fills.length && !state.costs.length) return toast('Nothing to export yet.');
@@ -847,7 +924,7 @@ function doImport() {
 function action(name, el) {
   switch (name) {
     case 'add-car': return openCar(null);
-    case 'edit-car': return openCar(car());
+    case 'edit-car': return openCar(car(), el?.dataset.focus || null);
     case 'add-fill': return openFill(null);
     case 'add-cost': return openCost(null);
     case 'add-maint': return openMaint(null);
@@ -885,17 +962,22 @@ $('#fill-delete').addEventListener('click', deleteFill);
 $('#fill-qty').addEventListener('input', () => recalcPrice());
 $('#fill-ppu').addEventListener('input', () => recalcPrice('ppu'));
 $('#fill-total').addEventListener('input', () => recalcPrice('total'));
-$('#fill-odo').addEventListener('input', checkFillOdo);
-$('#fill-date').addEventListener('change', checkFillOdo);
+$('#fill-odo').addEventListener('input', () => checkFillOdo());
+$('#fill-date').addEventListener('change', () => { checkFillOdo(); if ($('#fill-date').getAttribute('aria-invalid') === 'true') vFillDate(); });
+live('#fill-qty', vFillQty); live('#fill-ppu', vFillPrice); live('#fill-total', vFillPrice);
+live('#car-name', vCarName); live('#car-reg', vCarReg); live('#car-odo', vCarOdo); live('#car-ipo', vCarIpo); live('#car-iuc', vCarIuc);
+live('#cost-amount', vCostAmount); live('#cost-date', vCostDate);
+live('#maint-name', vMaintName); live('#maint-km', vMaintInt); live('#maint-months', vMaintInt);
+live('#maint-last-date', vMaintLast); live('#maint-last-km', vMaintLast);
 $('#cost-form').addEventListener('submit', saveCost);
 $('#cost-delete').addEventListener('click', deleteCost);
 $('#cost-cat').addEventListener('change', renderDoneList);
-$('#cost-odo').addEventListener('input', checkCostOdo);
-$('#cost-date').addEventListener('change', checkCostOdo);
+$('#cost-odo').addEventListener('input', () => checkCostOdo());
+$('#cost-date').addEventListener('change', () => checkCostOdo());
 $('#maint-form').addEventListener('submit', saveMaint);
 $('#maint-delete').addEventListener('click', deleteMaint);
 $('#maint-form').addEventListener('input', maintPreview);
-$('#maint-now').addEventListener('click', () => { $('#maint-last-date').value = today; $('#maint-last-km').value = String(C.latestOdo(state, car().id) || ''); maintPreview(); });
+$('#maint-now').addEventListener('click', () => { $('#maint-last-date').value = today; $('#maint-last-km').value = String(C.latestOdo(state, car().id) || ''); setErr('#maint-last-err', '', [$('#maint-last-date'), $('#maint-last-km')]); maintPreview(); });
 $('#maint-defaults').addEventListener('click', addMissingDefaults);
 $('#remind-days').addEventListener('change', e => { state.settings.remindDays = Number(e.target.value); save(); });
 $('#share-ics').addEventListener('click', () => exportICS(true));
@@ -909,7 +991,7 @@ async function loadExamples() {
   const snap = snapshot();
   state = C.exampleState(today); save();
   tab = 'home'; renderAll();
-  toast('Example data loaded. Delete it any time in Settings.', snap.cars.length ? () => restore(snap) : () => restore(snap));
+  toast('Example data loaded.', () => restore(snap));
 }
 $('#try-examples').addEventListener('click', loadExamples);
 $('#load-examples').addEventListener('click', loadExamples);
